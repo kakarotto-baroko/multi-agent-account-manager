@@ -31,6 +31,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand"
 	"net"
 	"net/http"
 	"net/url"
@@ -1057,7 +1058,117 @@ var translateCache = struct {
 	m map[string]translateEntry
 }{m: map[string]translateEntry{}}
 
-var translateClient = &http.Client{Timeout: 5 * time.Second}
+var translateClient = &http.Client{Timeout: 8 * time.Second}
+
+// 全局限速：约 2/s，令牌间隔 500ms 排队
+var translateLimiter = struct {
+	sync.Mutex
+	next time.Time
+}{}
+
+func translateWait(ctx context.Context) error {
+	translateLimiter.Lock()
+	now := time.Now()
+	at := translateLimiter.next
+	if at.Before(now) {
+		at = now
+	}
+	translateLimiter.next = at.Add(500 * time.Millisecond)
+	translateLimiter.Unlock()
+	if d := time.Until(at); d > 0 {
+		select {
+		case <-time.After(d):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
+}
+
+// 请求合并：同 key 并发只打一次上游
+type translateCall struct {
+	done  chan struct{}
+	entry translateEntry
+	err   error
+}
+
+var translateInflight = struct {
+	sync.Mutex
+	m map[string]*translateCall
+}{m: map[string]*translateCall{}}
+
+func translateUpstream(ctx context.Context, text, from, to string) (translateEntry, error) {
+	q := url.Values{"client": {"gtx"}, "sl": {from}, "tl": {to}, "dt": {"t"}, "q": {text}}
+	endpoint := "https://translate.googleapis.com/translate_a/single?" + q.Encode()
+	var lastErr error
+	for attempt := 0; attempt < 4; attempt++ {
+		if attempt > 0 {
+			backoff := time.Duration(1<<uint(attempt-1)) * time.Second
+			jitter := time.Duration(rand.Intn(500)) * time.Millisecond
+			select {
+			case <-time.After(backoff + jitter):
+			case <-ctx.Done():
+				return translateEntry{}, ctx.Err()
+			}
+		}
+		if err := translateWait(ctx); err != nil {
+			return translateEntry{}, err
+		}
+		hreq, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+		if err != nil {
+			return translateEntry{}, err
+		}
+		hreq.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+		resp, err := translateClient.Do(hreq)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+		resp.Body.Close()
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
+			lastErr = fmt.Errorf("translate upstream HTTP %d", resp.StatusCode)
+			continue
+		}
+		if resp.StatusCode != http.StatusOK {
+			return translateEntry{}, fmt.Errorf("translate upstream HTTP %d", resp.StatusCode)
+		}
+		var raw []any
+		if err := json.Unmarshal(body, &raw); err != nil || len(raw) == 0 {
+			return translateEntry{}, fmt.Errorf("translate upstream parse failed")
+		}
+		segments, ok := raw[0].([]any)
+		if !ok || len(segments) == 0 {
+			return translateEntry{}, fmt.Errorf("translate upstream empty result")
+		}
+		var sb strings.Builder
+		for _, seg := range segments {
+			parts, ok := seg.([]any)
+			if !ok || len(parts) == 0 {
+				continue
+			}
+			if t, ok := parts[0].(string); ok {
+				sb.WriteString(t)
+			}
+		}
+		translated := sb.String()
+		if translated == "" {
+			return translateEntry{}, fmt.Errorf("translate upstream empty result")
+		}
+		detected := from
+		if len(raw) > 2 {
+			if lang, ok := raw[2].(string); ok && lang != "" {
+				detected = lang
+			}
+		}
+		return translateEntry{text: translated, from: detected}, nil
+	}
+	return translateEntry{}, lastErr
+}
 
 func (s *server) handleTranslate(w http.ResponseWriter, r *http.Request) {
 	var req struct {
@@ -1082,74 +1193,42 @@ func (s *server) handleTranslate(w http.ResponseWriter, r *http.Request) {
 	}
 	translateCache.Unlock()
 
-	q := url.Values{
-		"client": {"gtx"},
-		"sl":     {from},
-		"tl":     {req.To},
-		"dt":     {"t"},
-		"q":      {req.Text},
+	translateInflight.Lock()
+	if call, ok := translateInflight.m[key]; ok {
+		translateInflight.Unlock()
+		select {
+		case <-call.done:
+		case <-r.Context().Done():
+			return
+		}
+		if call.err != nil {
+			writeJSON(w, 502, map[string]any{"ok": false, "error": call.err.Error()})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"ok": true, "text": call.entry.text, "from": call.entry.from, "cached": true})
+		return
 	}
-	endpoint := "https://translate.googleapis.com/translate_a/single?" + q.Encode()
-	hreq, err := http.NewRequestWithContext(r.Context(), http.MethodGet, endpoint, nil)
+	call := &translateCall{done: make(chan struct{})}
+	translateInflight.m[key] = call
+	translateInflight.Unlock()
+
+	entry, err := translateUpstream(r.Context(), req.Text, from, req.To)
+	call.entry, call.err = entry, err
+	translateInflight.Lock()
+	delete(translateInflight.m, key)
+	translateInflight.Unlock()
+	close(call.done)
 	if err != nil {
 		writeJSON(w, 502, map[string]any{"ok": false, "error": err.Error()})
 		return
-	}
-	hreq.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
-	resp, err := translateClient.Do(hreq)
-	if err != nil {
-		writeJSON(w, 502, map[string]any{"ok": false, "error": err.Error()})
-		return
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if err != nil {
-		writeJSON(w, 502, map[string]any{"ok": false, "error": err.Error()})
-		return
-	}
-	if resp.StatusCode != http.StatusOK {
-		writeJSON(w, 502, map[string]any{"ok": false, "error": fmt.Sprintf("translate upstream HTTP %d", resp.StatusCode)})
-		return
-	}
-	// 返回形如 [[["译文","原文",null,null,3],...],null,"en",...]
-	var raw []any
-	if err := json.Unmarshal(body, &raw); err != nil || len(raw) == 0 {
-		writeJSON(w, 502, map[string]any{"ok": false, "error": "translate upstream parse failed"})
-		return
-	}
-	segments, ok := raw[0].([]any)
-	if !ok || len(segments) == 0 {
-		writeJSON(w, 502, map[string]any{"ok": false, "error": "translate upstream empty result"})
-		return
-	}
-	var sb strings.Builder
-	for _, seg := range segments {
-		parts, ok := seg.([]any)
-		if !ok || len(parts) == 0 {
-			continue
-		}
-		if t, ok := parts[0].(string); ok {
-			sb.WriteString(t)
-		}
-	}
-	translated := sb.String()
-	if translated == "" {
-		writeJSON(w, 502, map[string]any{"ok": false, "error": "translate upstream empty result"})
-		return
-	}
-	detected := from
-	if len(raw) > 2 {
-		if lang, ok := raw[2].(string); ok && lang != "" {
-			detected = lang
-		}
 	}
 	translateCache.Lock()
 	if len(translateCache.m) >= 10000 {
 		translateCache.m = map[string]translateEntry{}
 	}
-	translateCache.m[key] = translateEntry{text: translated, from: detected}
+	translateCache.m[key] = entry
 	translateCache.Unlock()
-	writeJSON(w, 200, map[string]any{"ok": true, "text": translated, "from": detected, "cached": false})
+	writeJSON(w, 200, map[string]any{"ok": true, "text": entry.text, "from": entry.from, "cached": false})
 }
 
 func main() {
