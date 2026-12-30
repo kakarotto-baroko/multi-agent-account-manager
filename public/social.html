@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>叠号 · 社交台</title>
+<title>多号工作台 · 社交台</title>
 <style>
 :root{
   --bg:#f4f5f7; --panel:#fff; --panel-2:#fafbfc; --border:#e3e6eb; --border-strong:#d4d9e2;
@@ -23,17 +23,9 @@ input,select,textarea{font:inherit;color:inherit}
 ::-webkit-scrollbar-thumb{background:#cfd5df;border-radius:4px}
 ::-webkit-scrollbar-track{background:transparent}
 
-/* ---------- 顶栏 ---------- */
-.topbar{height:52px;flex:none;background:var(--panel);border-bottom:1px solid var(--border);display:flex;align-items:center;padding:0 16px;gap:28px;z-index:20}
-.logo{display:flex;align-items:center;gap:9px;font-size:17px;font-weight:700;letter-spacing:.02em;white-space:nowrap}
-.logo-mark{width:28px;height:28px;border-radius:8px;background:var(--accent);color:#fff;display:flex;align-items:center;justify-content:center;font-size:15px;font-weight:700}
-.top-tabs{display:flex;gap:4px;height:100%}
-.top-tab{padding:0 16px;height:100%;display:flex;align-items:center;font-size:14px;color:var(--muted);border-bottom:2px solid transparent}
-.top-tab:hover{color:var(--text)}
-.top-tab.active{color:var(--accent);font-weight:600;border-bottom-color:var(--accent)}
-.topbar-right{margin-left:auto;font-size:12px;color:var(--muted);white-space:nowrap}
-.topbar-right .dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--faint);margin-right:6px;vertical-align:1px}
-.topbar-right .dot.on{background:var(--green)}
+.bridge-status{font-size:11px;color:var(--muted);white-space:nowrap;margin-top:3px}
+.bridge-status .dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--faint);margin-right:5px;vertical-align:1px}
+.bridge-status .dot.on{background:var(--green)}
 
 /* ---------- 四栏布局 ---------- */
 .layout{flex:1;display:flex;min-height:0}
@@ -313,19 +305,6 @@ kbd{background:#fff;border:1px solid var(--border-strong);border-bottom-width:2p
 </head>
 <body>
 
-<!-- 顶栏 -->
-<header class="topbar">
-  <div class="logo"><span class="logo-mark">叠</span>叠号</div>
-  <nav class="top-tabs">
-    <button class="top-tab" type="button">叠号</button>
-    <button class="top-tab" type="button">通讯录</button>
-    <button class="top-tab" type="button">代理池</button>
-    <button class="top-tab active" type="button">社交</button>
-    <button class="top-tab" type="button">笔记本</button>
-  </nav>
-  <div class="topbar-right"><span class="dot" id="bridgeDot"></span><span id="bridgeState">桥接口检测中…</span></div>
-</header>
-
 <div class="layout">
 
   <!-- 平台栏 -->
@@ -334,7 +313,7 @@ kbd{background:#fff;border:1px solid var(--border-strong);border-bottom-width:2p
   <!-- 账号栏 -->
   <aside class="account-bar">
     <div class="account-head">
-      <h1>社交台</h1>
+      <div><h1>社交台</h1><div class="bridge-status"><span class="dot" id="bridgeDot"></span><span id="bridgeState">桥接口检测中…</span></div></div>
       <button class="btn-primary" type="button" id="newSessionBtn">新建会话</button>
     </div>
     <div class="current-account" id="currentAccountCard"></div>
@@ -2838,13 +2817,6 @@ function bindBroadcast(){
   });
   renderBcList();
 }
-/* 顶栏标签：原型只做社交页，其余明确提示 */
-document.querySelectorAll(".top-tab").forEach(function(b){
-  b.addEventListener("click", function(){
-    if (b.classList.contains("active")){ toast("当前就是社交页"); return; }
-    toast("「" + b.textContent.trim() + "」在叠号主程序里，原型只做社交页，整合进壳后可切换");
-  });
-});
 /* AI回复：停放明确提示 */
 $("aiReplySwitch").addEventListener("change", function(e){
   if (e.target.checked){ e.target.checked = false; toast("AI 自动回复已停放：需先接 AI 服务并定人工确认规则，未生效"); }

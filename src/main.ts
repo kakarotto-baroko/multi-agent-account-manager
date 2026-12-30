@@ -22180,7 +22180,7 @@ function render(): void {
         ${renderGlobalNoticeStrip("desktop")}
         ${renderSponsorBannerStrip("desktop")}
         <div class="wx-workspace-body">
-          ${desktopTab === "social" ? `<section class="wx-social-stage" style="flex:1 1 0%;min-width:0;min-height:0;display:flex;"><iframe id="wx-social-frame" src="./social.html" title="${tHtml("社交")}" style="flex:1 1 auto;width:100%;height:100%;border:0;background:#fff;"></iframe></section>` : `
+          ${desktopTab === "social" ? `<section class="wx-social-stage" style="position:absolute;inset:0;min-width:0;min-height:0;overflow:hidden;"><iframe id="wx-social-frame" src="./social.html" title="${tHtml("社交")}" style="position:absolute;inset:0;display:block;width:100%;height:100%;border:0;background:#fff;"></iframe></section>` : `
           ${splitLeftVisible ? renderDesktopLeftRail(snapshot) : ""}
           ${
             splitLeftVisible
@@ -22239,6 +22239,7 @@ function render(): void {
     if (prevSocialFrame) {
       const nextSocialFrame = root.querySelector<HTMLIFrameElement>("#wx-social-frame");
       if (nextSocialFrame && nextSocialFrame !== prevSocialFrame) {
+        prevSocialFrame.style.cssText = nextSocialFrame.style.cssText;
         nextSocialFrame.replaceWith(prevSocialFrame);
       }
     }
