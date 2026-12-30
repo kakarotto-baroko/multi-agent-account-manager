@@ -21,7 +21,7 @@
 //	POST /accounts/{id}/login/password {password}
 //	POST /accounts/{id}/logout                 退出登录（清 session，目录保留，可重新登录）
 //	DELETE /accounts/{id}                      删除账号（停连接+删 accounts/<id> 目录）
-//	POST /translate {text,from,to}              翻译网关（Google 免费接口+本地缓存，from 可空=auto）
+//	POST /translate {text,from,to}              翻译网关（Google 免费接口，429/失败切 MyMemory 备用+本地缓存，from 可空=auto）
 //	旧接口 /me /dialogs /send /updates 指向 default 账号
 package main
 
@@ -1097,7 +1097,7 @@ var translateInflight = struct {
 	m map[string]*translateCall
 }{m: map[string]*translateCall{}}
 
-func translateUpstream(ctx context.Context, text, from, to string) (translateEntry, error) {
+func translateGoogle(ctx context.Context, text, from, to string) (translateEntry, error) {
 	q := url.Values{"client": {"gtx"}, "sl": {from}, "tl": {to}, "dt": {"t"}, "q": {text}}
 	endpoint := "https://translate.googleapis.com/translate_a/single?" + q.Encode()
 	var lastErr error
@@ -1130,7 +1130,11 @@ func translateUpstream(ctx context.Context, text, from, to string) (translateEnt
 			lastErr = err
 			continue
 		}
-		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
+		if resp.StatusCode == http.StatusTooManyRequests {
+			// IP 被限时退避重试无用，立即切备用通道
+			return translateEntry{}, fmt.Errorf("translate upstream HTTP %d", resp.StatusCode)
+		}
+		if resp.StatusCode >= 500 {
 			lastErr = fmt.Errorf("translate upstream HTTP %d", resp.StatusCode)
 			continue
 		}
@@ -1168,6 +1172,195 @@ func translateUpstream(ctx context.Context, text, from, to string) (translateEnt
 		return translateEntry{text: translated, from: detected}, nil
 	}
 	return translateEntry{}, lastErr
+}
+
+// ---- MyMemory 备用通道（免 key，Google 429/失败时切）----
+
+// MyMemory 语言代码映射：不支持 auto，中文需带地区
+func myMemoryLang(code string) string {
+	switch strings.ToLower(code) {
+	case "zh", "zh-hans", "zh-cn":
+		return "zh-CN"
+	case "zh-hant", "zh-tw", "zh-hk":
+		return "zh-TW"
+	case "iw":
+		return "he"
+	case "jw":
+		return "jv"
+	default:
+		return code
+	}
+}
+
+// auto 时按文字系统粗检测源语言（MyMemory 不支持 auto）
+func detectLangByScript(text string) string {
+	counts := map[string]int{}
+	for _, r := range text {
+		switch {
+		case r >= 0x4E00 && r <= 0x9FFF:
+			counts["zh-CN"]++
+		case (r >= 0x3040 && r <= 0x30FF):
+			counts["ja"]++
+		case r >= 0xAC00 && r <= 0xD7AF:
+			counts["ko"]++
+		case r >= 0x0400 && r <= 0x04FF:
+			counts["ru"]++
+		case r >= 0x0600 && r <= 0x06FF:
+			counts["ar"]++
+		case r >= 0x0590 && r <= 0x05FF:
+			counts["he"]++
+		case r >= 0x0E00 && r <= 0x0E7F:
+			counts["th"]++
+		case r >= 0x0900 && r <= 0x097F:
+			counts["hi"]++
+		case r >= 0x0370 && r <= 0x03FF:
+			counts["el"]++
+		}
+	}
+	// 日文含汉字：有假名优先判 ja
+	if counts["ja"] > 0 {
+		return "ja"
+	}
+	best, bestN := "en", 0
+	for lang, n := range counts {
+		if n > bestN {
+			best, bestN = lang, n
+		}
+	}
+	return best
+}
+
+// MyMemory 单次 q 上限约 500 字符，长文本按句/长度切块
+func splitForMyMemory(text string) []string {
+	const maxRunes = 450
+	runes := []rune(text)
+	if len(runes) <= maxRunes {
+		return []string{text}
+	}
+	var chunks []string
+	for len(runes) > maxRunes {
+		cut := maxRunes
+		// 优先在句末/换行处断
+		for i := maxRunes - 1; i > maxRunes/2; i-- {
+			if strings.ContainsRune(".!?。！？\n", runes[i]) {
+				cut = i + 1
+				break
+			}
+		}
+		chunks = append(chunks, string(runes[:cut]))
+		runes = runes[cut:]
+	}
+	if len(runes) > 0 {
+		chunks = append(chunks, string(runes))
+	}
+	return chunks
+}
+
+func translateMyMemoryChunk(ctx context.Context, text, from, to string) (string, error) {
+	q := url.Values{"q": {text}, "langpair": {from + "|" + to}}
+	endpoint := "https://api.mymemory.translated.net/get?" + q.Encode()
+	var lastErr error
+	for attempt := 0; attempt < 3; attempt++ {
+		if attempt > 0 {
+			backoff := time.Duration(1<<uint(attempt-1)) * time.Second
+			jitter := time.Duration(rand.Intn(500)) * time.Millisecond
+			select {
+			case <-time.After(backoff + jitter):
+			case <-ctx.Done():
+				return "", ctx.Err()
+			}
+		}
+		if err := translateWait(ctx); err != nil {
+			return "", err
+		}
+		hreq, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+		if err != nil {
+			return "", err
+		}
+		hreq.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+		resp, err := translateClient.Do(hreq)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+		resp.Body.Close()
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
+			lastErr = fmt.Errorf("mymemory HTTP %d", resp.StatusCode)
+			continue
+		}
+		if resp.StatusCode != http.StatusOK {
+			return "", fmt.Errorf("mymemory HTTP %d", resp.StatusCode)
+		}
+		var raw struct {
+			ResponseData struct {
+				TranslatedText string `json:"translatedText"`
+			} `json:"responseData"`
+			ResponseStatus  any    `json:"responseStatus"`
+			ResponseDetails string `json:"responseDetails"`
+		}
+		if err := json.Unmarshal(body, &raw); err != nil {
+			return "", fmt.Errorf("mymemory parse failed")
+		}
+		// responseStatus 可能是数字 200 或字符串 "200"；429=配额用完
+		status := fmt.Sprintf("%v", raw.ResponseStatus)
+		translated := strings.TrimSpace(raw.ResponseData.TranslatedText)
+		if status == "429" || strings.Contains(translated, "MYMEMORY WARNING") ||
+			strings.Contains(translated, "QUERY LENGTH LIMIT") ||
+			strings.Contains(raw.ResponseDetails, "QUERY LENGTH LIMIT") {
+			lastErr = fmt.Errorf("mymemory quota/limit: %s", raw.ResponseDetails)
+			continue
+		}
+		if status != "200" && status != "<nil>" {
+			return "", fmt.Errorf("mymemory status %s: %s", status, raw.ResponseDetails)
+		}
+		if translated == "" {
+			return "", fmt.Errorf("mymemory empty result")
+		}
+		return translated, nil
+	}
+	return "", lastErr
+}
+
+func translateMyMemory(ctx context.Context, text, from, to string) (translateEntry, error) {
+	src := from
+	if src == "" || src == "auto" {
+		src = detectLangByScript(text)
+	}
+	src = myMemoryLang(src)
+	dst := myMemoryLang(to)
+	if src == dst {
+		return translateEntry{text: text, from: src}, nil
+	}
+	var sb strings.Builder
+	for _, chunk := range splitForMyMemory(text) {
+		part, err := translateMyMemoryChunk(ctx, chunk, src, dst)
+		if err != nil {
+			return translateEntry{}, err
+		}
+		sb.WriteString(part)
+	}
+	return translateEntry{text: sb.String(), from: src}, nil
+}
+
+// 主通道 Google，失败/429 自动切 MyMemory；缓存/限速/合并在外层保留
+func translateUpstream(ctx context.Context, text, from, to string) (translateEntry, error) {
+	entry, err := translateGoogle(ctx, text, from, to)
+	if err == nil {
+		return entry, nil
+	}
+	if ctx.Err() != nil {
+		return translateEntry{}, ctx.Err()
+	}
+	fallback, ferr := translateMyMemory(ctx, text, from, to)
+	if ferr != nil {
+		return translateEntry{}, fmt.Errorf("%v; fallback %v", err, ferr)
+	}
+	return fallback, nil
 }
 
 func (s *server) handleTranslate(w http.ResponseWriter, r *http.Request) {
