@@ -3482,6 +3482,36 @@ function attachDesktopStageResizeObserver(): void {
   observedDesktopStageEl = stageEl;
 }
 
+let socialStageResizeObserver: ResizeObserver | null = null;
+let observedSocialShellEl: HTMLElement | null = null;
+
+// 社交 iframe 撑满：不依赖父链 flex/absolute（装机实测父链塌陷只剩小块），
+// 按壳与工作区的实测矩形把社交层 fixed 钉满工作区，窗口变化时跟随。
+function fitSocialStage(): void {
+  const section = document.querySelector<HTMLElement>(".wx-social-stage");
+  const shell = document.querySelector<HTMLElement>(".desktop-shell.wx-desktop");
+  const workspace = document.querySelector<HTMLElement>(".wx-workspace-body");
+  if (!section || !shell || !workspace) return;
+  const shellRect = shell.getBoundingClientRect();
+  const wsRect = workspace.getBoundingClientRect();
+  const left = shellRect.left + 14;
+  const top = wsRect.top;
+  const width = Math.max(0, shellRect.width - 28);
+  const height = Math.max(0, shellRect.bottom - 14 - top);
+  section.style.position = "fixed";
+  section.style.left = `${left}px`;
+  section.style.top = `${top}px`;
+  section.style.width = `${width}px`;
+  section.style.height = `${height}px`;
+  section.style.zIndex = "3";
+  if (typeof ResizeObserver !== "undefined" && observedSocialShellEl !== shell) {
+    socialStageResizeObserver?.disconnect();
+    socialStageResizeObserver = new ResizeObserver(() => fitSocialStage());
+    socialStageResizeObserver.observe(shell);
+    observedSocialShellEl = shell;
+  }
+}
+
 function saveDesktopSidebarLayout(): void {
   try {
     localStorage.setItem(DESKTOP_SIDEBAR_LAYOUT_KEY, JSON.stringify(desktopSidebarLayout));
@@ -22244,6 +22274,10 @@ function render(): void {
       }
     }
     applyDesktopSidebarDom(false);
+    if (desktopTab === "social") {
+      fitSocialStage();
+      requestAnimationFrame(() => fitSocialStage());
+    }
     syncDesktopLeftPaneWidthToBackend(false);
   }
 
