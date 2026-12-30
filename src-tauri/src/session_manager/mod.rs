@@ -39,7 +39,7 @@ use tokio::sync::Mutex;
 use url::Url;
 use uuid::Uuid;
 
-pub const APP_TITLE: &str = "叠号";
+pub const APP_TITLE: &str = "多号工作台";
 const MAX_GROUP_MEMBERS: usize = 30;
 const BROWSER_LOGIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
 const REVIEW_INLINE_CHAR_LIMIT: usize = 1200;
@@ -4523,7 +4523,7 @@ impl SessionManager {
 
     let base_zoom = (normalize_ui_zoom_percent(locked.store.settings.ui_zoom_percent) as f64) / 100.0;
     let mut extra_rects: HashMap<AccountKey, (i32, i32, u32, u32, Option<f64>)> = HashMap::new();
-    if !locked.desktop_extra_blocked {
+    if !locked.desktop_extra_blocked && !locked.modal_active {
       for (key, lx, ly, lw, lh, extra_zoom) in &locked.desktop_extra_webviews {
         if !lw.is_finite() || !lh.is_finite() || !lx.is_finite() || !ly.is_finite() {
           continue;
@@ -4716,7 +4716,7 @@ impl SessionManager {
         }
       }
     }
-    if locked.desktop_extra_blocked {
+    if locked.desktop_extra_blocked || locked.modal_active {
       for (key, ..) in &locked.desktop_extra_webviews {
         if let Some(entry) = locked.warm_pool.get(key) {
           if locked.take_reset_extra_zoom(&entry.webview_label, base_zoom) {
