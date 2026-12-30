@@ -69,8 +69,8 @@ input,select,textarea{font:inherit;color:inherit}
 .platform-item.active .platform-state{color:var(--accent)}
 .platform-item.disabled{cursor:not-allowed;opacity:.75}
 
-/* 账号栏 约248px */
-.account-bar{width:248px;flex:none;background:var(--panel);border-right:1px solid var(--border);display:flex;flex-direction:column;min-height:0}
+/* 账号栏 约292px */
+.account-bar{width:292px;flex:none;background:var(--panel);border-right:1px solid var(--border);display:flex;flex-direction:column;min-height:0}
 .account-head{padding:16px 16px 12px;display:flex;align-items:center;justify-content:space-between}
 .account-head h1{font-size:16px;font-weight:700}
 .btn-primary{background:var(--accent);color:#fff;border-radius:var(--radius-sm);padding:7px 13px;font-size:13px;font-weight:600;white-space:nowrap}
@@ -83,7 +83,11 @@ input,select,textarea{font:inherit;color:inherit}
 .avatar img{width:100%;height:100%;object-fit:cover;display:block}
 .current-account .ca-name{font-weight:600;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .current-account .ca-sub{font-size:12px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.online-dot{width:8px;height:8px;border-radius:50%;background:var(--faint);flex:none;margin-left:auto}
+.online-dot{width:8px;height:8px;border-radius:50%;background:var(--faint);flex:none}
+.acct-status{display:inline-flex;align-items:center;gap:5px;flex:none;font-size:11px;color:var(--muted);white-space:nowrap}
+.acct-unread{min-width:20px;height:20px;padding:0 6px;border-radius:10px;background:var(--red);color:#fff;font-size:11px;font-weight:700;display:inline-flex;align-items:center;justify-content:center;flex:none}
+.acct-stop-btn{flex:none;padding:4px 10px;border-radius:8px;border:1px solid var(--border-strong);background:var(--panel);font-size:12px;font-weight:600;color:var(--text);white-space:nowrap;cursor:pointer}
+.acct-stop-btn:hover{border-color:var(--red);color:var(--red)}
 .online-dot.on{background:var(--green)}
 .section-label{padding:4px 16px 7px;font-size:11px;font-weight:600;color:var(--faint);letter-spacing:.08em}
 .account-list{padding:0 8px;overflow-y:auto;max-height:32%}
@@ -467,9 +471,9 @@ kbd{background:#fff;border:1px solid var(--border-strong);border-bottom-width:2p
       <label>翻译通道</label>
       <div class="channel-row" id="channelRow">
         <button type="button" class="channel-btn active" data-channel="google">Google</button>
-        <button type="button" class="channel-btn" data-channel="ai" title="AI 通道未接入">AI · 未接入</button>
+        <button type="button" class="channel-btn" data-channel="ai" title="借壳内 AI 翻译">AI</button>
       </div>
-      <div class="field-note" id="channelNote">当前走桥接口的 Google 翻译。AI 通道需先在桥配置 AI 翻译服务，未配置前点它只会提示。</div>
+      <div class="field-note" id="channelNote">当前走桥接口的 Google/MyMemory 翻译。选 AI 后，手动点译与输入翻译预览借壳内 AI 翻译；自动翻译仍走桥 Google/MyMemory。</div>
     </div>
 
     <div class="switch-row">
@@ -960,6 +964,41 @@ function translateText(text, from, to){
     return out;
   });
 }
+/* AI 翻译借壳：向父窗（多号工作台壳）请求其内置 AI 翻译，30 秒超时 */
+var aiTranslateSeq = 0;
+var aiTranslatePending = {};
+window.addEventListener("message", function(ev){
+  var data = ev.data;
+  if (!data || data.type !== "maam-translate-result") return;
+  var pending = aiTranslatePending[data.id];
+  if (!pending) return;
+  delete aiTranslatePending[data.id];
+  clearTimeout(pending.timer);
+  if (data.ok && data.translatedText) pending.resolve(data.translatedText);
+  else pending.reject(new Error(data.error || "AI 翻译没有返回译文"));
+});
+function translateTextViaShell(text, targetLang){
+  return new Promise(function(resolve, reject){
+    if (!window.parent || window.parent === window){
+      reject(new Error("AI 翻译需在多号工作台壳内使用"));
+      return;
+    }
+    var id = "ai-tr-" + (++aiTranslateSeq) + "-" + Date.now();
+    var timer = setTimeout(function(){
+      delete aiTranslatePending[id];
+      reject(new Error("AI 翻译超时（30 秒），壳内翻译服务未响应"));
+    }, 30000);
+    aiTranslatePending[id] = { resolve: resolve, reject: reject, timer: timer };
+    window.parent.postMessage(
+      { type: "maam-translate", id: id, text: text, targetLang: targetLang }, "*");
+  });
+}
+/* 手动翻译（点译/输入预览）：选 AI 走借壳，否则走桥；自动翻译始终走桥 */
+function translateTextManual(text, from, to){
+  var s = activeSettings();
+  if (s.channel === "ai") return translateTextViaShell(text, to);
+  return translateText(text, from, to);
+}
 
 /* ================= 样例数据 ================= */
 var SAMPLE_ACCOUNTS = [
@@ -1131,6 +1170,9 @@ function renderSettings(){
   $("channelRow").querySelectorAll(".channel-btn").forEach(function(b){
     b.classList.toggle("active", b.dataset.channel === s.channel);
   });
+  $("channelNote").textContent = s.channel === "ai"
+    ? "当前手动点译与输入翻译预览借壳内 AI 翻译；自动翻译仍走桥 Google/MyMemory。"
+    : "当前走桥接口的 Google/MyMemory 翻译。选 AI 后，手动点译与输入翻译预览借壳内 AI 翻译；自动翻译仍走桥 Google/MyMemory。";
   $("scopeSwitch").querySelectorAll("button").forEach(function(b){
     b.classList.toggle("active", b.dataset.scope === settingsScope);
   });
@@ -1252,6 +1294,11 @@ function accountSub(a){
   }
   return "ID " + (a.user_id || a.id);
 }
+function accountUnread(a){
+  var list = state.dialogsByAccount[String(a.id)];
+  if (!list && String(a.id) === String(state.currentAccountId)) list = state.dialogs;
+  return (list || []).reduce(function(sum, d){ return sum + (Number(d.unread) || 0); }, 0);
+}
 function renderAccounts(){
   var cur = currentAccount();
   if (cur){
@@ -1273,12 +1320,21 @@ function renderAccounts(){
     return '<div class="account-row"><button type="button" class="account-item' + (active ? " active" : "") + '" data-account-id="' + esc(a.id) + '">' +
       avatarHtml(accountDisplayName(a), accountAvatarUrl(a)) +
       '<span style="min-width:0;flex:1"><span class="ai-name">' + esc(accountDisplayName(a)) + '</span><br>' +
-      '<span class="ai-sub">' + esc(accountSub(a)) + " · " + accountStatusLabel(a) + "</span></span>" +
-      '<span class="online-dot' + (a.online ? " on" : "") + '"></span></button>' +
+      '<span class="ai-sub">' + esc(accountSub(a)) + "</span></span>" +
+      '<span class="acct-status"><span class="online-dot' + (a.online ? " on" : "") + '"></span>' + esc(accountStatusLabel(a)) + '</span>' +
+      (accountUnread(a) > 0 ? '<span class="acct-unread">' + (accountUnread(a) > 99 ? "99+" : accountUnread(a)) + '</span>' : '') +
+      '</button>' +
+      '<button class="acct-stop-btn" type="button" data-stop-account="' + esc(a.id) + '">停止</button>' +
       '<button class="acct-menu-btn" type="button" data-menu-account="' + esc(a.id) + '" title="账号操作" aria-label="账号操作">⋯</button></div>';
   }).join("") || '<div class="empty-hint">暂无账号</div>';
   $("accountList").querySelectorAll(".account-item").forEach(function(b){
     b.addEventListener("click", function(){ switchAccount(b.dataset.accountId); });
+  });
+  document.querySelectorAll("[data-stop-account]").forEach(function(b){
+    b.addEventListener("click", function(e){
+      e.stopPropagation();
+      openAccountMenu(b.dataset.stopAccount, b);
+    });
   });
   document.querySelectorAll("[data-menu-account]").forEach(function(b){
     b.addEventListener("click", function(e){
@@ -1712,7 +1768,8 @@ function renderChat(options){
     area.scrollTop = prevScrollTop;
   }
 }
-/* 自动翻译队列：并发 3，文本级缓存，已有译文不重译 */
+/* 自动翻译队列：并发 2，文本级缓存，429 冷却暂停不刷错误 */
+var autoTranslateCooldownUntil = 0;
 var autoTranslateQueue = [];
 var autoTranslateRunning = 0;
 var autoTranslateTextCache = {};
@@ -1761,7 +1818,11 @@ function queueAutoTranslate(accountId, dialogId){
   pumpAutoTranslate();
 }
 function pumpAutoTranslate(){
-  while (autoTranslateRunning < 3 && autoTranslateQueue.length){
+  if (Date.now() < autoTranslateCooldownUntil){
+    setTimeout(pumpAutoTranslate, autoTranslateCooldownUntil - Date.now() + 50);
+    return;
+  }
+  while (autoTranslateRunning < 2 && autoTranslateQueue.length){
     var job = autoTranslateQueue.shift();
     var m = job.msg;
     m._autoQueued = false;
@@ -1794,8 +1855,16 @@ function pumpAutoTranslate(){
           m.autoShown = false;
         }
       }).catch(function(err){
-        m.autoFailed = true;
-        m.translationError = "翻译失败：" + err.message + "（桥未连接时无法翻译）";
+        if (/429/.test(String(err && err.message))){
+          autoTranslateCooldownUntil = Date.now() + 30000;
+          m.autoFailed = false;
+          m.translationError = null;
+          m._autoQueued = true;
+          autoTranslateQueue.unshift(job);
+        } else {
+          m.autoFailed = true;
+          m.translationError = "翻译失败：" + err.message + "（桥未连接时无法翻译）";
+        }
       }).then(function(){
         m.translating = false;
         autoTranslateRunning--;
@@ -1833,7 +1902,7 @@ function toggleMessageTranslation(idx){
   m.autoFailed = false;
   renderChat();
   var s = activeSettings();
-  translateText(m.text, s.fromLang, s.toLang).then(function(out){
+  translateTextManual(m.text, s.fromLang, s.toLang).then(function(out){
     m.translation = out;
     m.translationKey = translationCacheKey(s, m.text);
     autoTranslateTextCache[m.translationKey] = out;
@@ -1841,7 +1910,8 @@ function toggleMessageTranslation(idx){
     renderChat();
   }).catch(function(err){
     m.translating = false;
-    m.translationError = "翻译失败：" + err.message + "（桥未连接时无法翻译）";
+    m.translationError = "翻译失败：" + err.message +
+      (s.channel === "ai" ? "（AI 通道借壳翻译）" : "（桥未连接时无法翻译）");
     renderChat();
   });
 }
@@ -2077,7 +2147,7 @@ function generatePreview(text){
   var s = activeSettings();
   state.translatingPreview = true;
   setSendStatus("正在生成译文预览…");
-  translateText(text, "zh-CN", s.sendLang).then(function(out){
+  translateTextManual(text, "zh-CN", s.sendLang).then(function(out){
     state.preview = { forText: text, text: out };
     state.previewFailedFor = null;
     showPreview(out, false, "再按 Enter 发送这条译文；按 Esc 放弃预览、继续编辑原文；改动原文后预览自动失效。");
@@ -2494,13 +2564,11 @@ function bindEvents(){
   });
   $("channelRow").querySelectorAll(".channel-btn").forEach(function(b){
     b.addEventListener("click", function(){
-      if (b.dataset.channel === "ai"){
-        toast("AI 翻译通道未接入：桥还没配置 AI 翻译服务，当前继续用 Google 翻译");
-        return;
-      }
       updateSetting({ channel: b.dataset.channel });
       renderSettings();
-      toast("翻译通道：Google");
+      toast(b.dataset.channel === "ai"
+        ? "翻译通道：AI（手动点译/输入预览借壳翻译，自动翻译仍走桥）"
+        : "翻译通道：Google/MyMemory（桥）");
     });
   });
   $("voiceToTextSwitch").addEventListener("change", function(e){

@@ -2964,7 +2964,50 @@ function cycleThemeMode(): void {
 applyTheme();
 (window as unknown as { __maamPostTheme?: () => void }).__maamPostTheme = postThemeToSocialFrame;
 window.addEventListener("message", (ev) => {
-  if ((ev.data as { type?: string } | null)?.type === "maam-theme-request") postThemeToSocialFrame();
+  const data = ev.data as {
+    type?: string;
+    id?: string;
+    text?: string;
+    targetLang?: string;
+  } | null;
+  if (data?.type === "maam-theme-request") postThemeToSocialFrame();
+  if (data?.type === "maam-translate") {
+    const frame = document.querySelector<HTMLIFrameElement>("#wx-social-frame");
+    // Only the social iframe may borrow the shell's AI translation.
+    if (!frame || ev.source !== frame.contentWindow) return;
+    const id = String(data.id ?? "");
+    const reply = (payload: Record<string, unknown>) => {
+      frame.contentWindow?.postMessage(
+        { type: "maam-translate-result", id, ...payload },
+        "*",
+      );
+    };
+    const text = String(data.text ?? "");
+    if (!id || !text.trim()) {
+      reply({ ok: false, translatedText: "", engine: "", error: "待翻译文本为空" });
+      return;
+    }
+    invoke<{ translatedText: string; engine: string }>("translate_text", {
+      text,
+      targetLangOverride: data.targetLang ? String(data.targetLang) : null,
+    })
+      .then((result) => {
+        reply({
+          ok: true,
+          translatedText: result?.translatedText ?? "",
+          engine: result?.engine ?? "",
+          error: "",
+        });
+      })
+      .catch((err: unknown) => {
+        reply({
+          ok: false,
+          translatedText: "",
+          engine: "",
+          error: err instanceof Error ? err.message : String(err),
+        });
+      });
+  }
 });
 systemDarkQuery.addEventListener?.("change", () => { if (themeMode === "system") applyTheme(); });
 
