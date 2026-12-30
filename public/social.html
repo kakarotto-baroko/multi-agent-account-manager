@@ -148,10 +148,13 @@ input,select,textarea{font:inherit;color:inherit}
 .msg-row.out .msg-meta{text-align:right}
 .msg-bubble{background:var(--panel);border:1px solid var(--border);border-radius:12px;border-top-left-radius:4px;padding:10px 13px;line-height:1.6;word-break:break-word;white-space:pre-wrap}
 .msg-row.out .msg-bubble{background:var(--accent);border-color:var(--accent);color:#fff;border-radius:12px;border-top-right-radius:4px}
-.msg-actions{margin-top:5px;display:flex;gap:10px}
-.msg-row.out .msg-actions{justify-content:flex-end}
 .msg-translate-btn{font-size:12px;color:var(--accent);font-weight:600}
 .msg-translate-btn:hover{text-decoration:underline}
+/* 气泡外侧的译字小印章：对方消息在右侧外，自己消息在左侧外 */
+.msg-seal-btn{flex:none;align-self:flex-start;margin-top:24px;width:27px;height:27px;border-radius:8px;border:1.5px solid var(--accent);background:var(--panel);color:var(--accent);font-size:13px;font-weight:700;line-height:1;display:flex;align-items:center;justify-content:center;transform:rotate(-4deg);box-shadow:0 1px 4px rgba(47,107,255,.18);transition:background .15s,color .15s,transform .15s}
+.msg-seal-btn:hover{background:var(--accent);color:#fff;text-decoration:none;transform:rotate(0deg) scale(1.1)}
+.msg-seal-btn.active{background:var(--accent);color:#fff;transform:rotate(0deg)}
+.msg-seal-btn.active:hover{background:var(--accent-hover)}
 .msg-translation{margin-top:6px;padding:8px 11px;border-left:3px solid var(--translation-color);background:var(--panel);border-radius:0 8px 8px 0;color:var(--translation-color);line-height:1.6;word-break:break-word;white-space:pre-wrap;font-size:13px}
 .msg-translation.error{color:var(--red);border-left-color:var(--red)}
 .chat-empty{margin:auto;text-align:center;color:var(--faint);line-height:1.8;font-size:13px}
@@ -392,6 +395,21 @@ kbd{background:#fff;border:1px solid var(--border-strong);border-bottom-width:2p
       <button type="button" data-scope="contact">此联系人独立</button>
     </div>
     <div class="scope-note" id="scopeNote">当前使用平台默认设置，对所有联系人生效。</div>
+
+    <div class="switch-row">
+      <div class="sw-text">
+        <div class="sw-title">收信自动翻译（总开关）</div>
+        <div class="sw-sub">所有会话收到的消息自动显示译文，原文先出、译文随后补</div>
+      </div>
+      <label class="switch"><input type="checkbox" id="autoTranslateGlobalSwitch"><span class="track"></span></label>
+    </div>
+    <div class="switch-row">
+      <div class="sw-text">
+        <div class="sw-title">当前会话自动翻译</div>
+        <div class="sw-sub" id="autoTranslateDialogSub">跟随总开关；单独拨动后只对这个会话生效</div>
+      </div>
+      <label class="switch"><input type="checkbox" id="autoTranslateDialogSwitch"><span class="track"></span></label>
+    </div>
 
     <div class="field">
       <label for="fromLangSelect">对方语言（收到的消息）</label>
@@ -859,6 +877,29 @@ function toast(msg){
   clearTimeout(toastTimer);
   toastTimer = setTimeout(function(){ el.classList.remove("show"); }, 3200);
 }
+var API_TIMEOUT_MS = 15000;
+var HISTORY_TIMEOUT_MS = 30000;
+function bridgeFetch(url, init, timeoutMs){
+  init = init || {};
+  var ms = timeoutMs || API_TIMEOUT_MS;
+  if (typeof AbortController === "undefined") return fetch(url, init);
+  var ctrl = new AbortController();
+  init.signal = ctrl.signal;
+  var timedOut = false;
+  var timer = setTimeout(function(){ timedOut = true; ctrl.abort(); }, ms);
+  return fetch(url, init).then(function(res){
+    clearTimeout(timer);
+    return res;
+  }, function(err){
+    clearTimeout(timer);
+    if (timedOut || (err && err.name === "AbortError")){
+      var e = new Error("请求超时（" + Math.round(ms / 1000) + " 秒桥无响应），可重试");
+      e.timeout = true;
+      throw e;
+    }
+    throw err;
+  });
+}
 function api(path, options){
   options = options || {};
   var init = { method: options.method || "GET", headers: {} };
@@ -866,7 +907,8 @@ function api(path, options){
     init.headers["Content-Type"] = "application/json";
     init.body = JSON.stringify(options.body);
   }
-  return fetch(BRIDGE + path, init).then(function(res){
+  var timeoutMs = options.timeout || (path.indexOf("/history") >= 0 ? HISTORY_TIMEOUT_MS : API_TIMEOUT_MS);
+  return bridgeFetch(BRIDGE + path, init, timeoutMs).then(function(res){
     return res.text().then(function(text){
       var data = null;
       if (text){ try { data = JSON.parse(text); } catch (e) { data = { raw: text }; } }
@@ -1063,6 +1105,7 @@ function renderSettings(){
   });
   applyTranslationColor(s.color || DEFAULT_SETTINGS.color);
   renderSettingsNote();
+  renderAutoTranslateSwitches();
 }
 function renderSettingsNote(){
   var note = $("scopeNote");
@@ -1075,6 +1118,51 @@ function renderSettingsNote(){
       var saved = !!settingsStore.contacts[contactKey()];
       note.textContent = "只对「" + d.title + "」生效，按联系人存本机" + (saved ? "（已保存独立设置）。" : "（尚未保存，改动后开始独立保存）。");
     }
+  }
+}
+
+/* ================= 收信自动翻译 ================= */
+var AUTO_TRANSLATE_KEY = "diehao-social-auto-translate-v1";
+var autoTranslateStore = { global: false, dialogs: {} };
+function loadAutoTranslateStore(){
+  try {
+    var raw = localStorage.getItem(AUTO_TRANSLATE_KEY);
+    if (raw){
+      var parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object"){
+        autoTranslateStore.global = !!parsed.global;
+        autoTranslateStore.dialogs = (parsed.dialogs && typeof parsed.dialogs === "object") ? parsed.dialogs : {};
+      }
+    }
+  } catch (e) { /* localStorage 不可用时用默认关 */ }
+}
+function saveAutoTranslateStore(){
+  try { localStorage.setItem(AUTO_TRANSLATE_KEY, JSON.stringify(autoTranslateStore)); } catch (e) {}
+}
+function autoTranslateKey(accountId, dialogId){
+  if (accountId == null || dialogId == null) return null;
+  return String(accountId) + ":" + String(dialogId);
+}
+function autoTranslateEnabled(accountId, dialogId){
+  var key = autoTranslateKey(accountId, dialogId);
+  if (key && Object.prototype.hasOwnProperty.call(autoTranslateStore.dialogs, key))
+    return !!autoTranslateStore.dialogs[key];
+  return !!autoTranslateStore.global;
+}
+function renderAutoTranslateSwitches(){
+  var g = $("autoTranslateGlobalSwitch"), dsw = $("autoTranslateDialogSwitch"), sub = $("autoTranslateDialogSub");
+  if (!g || !dsw) return;
+  g.checked = !!autoTranslateStore.global;
+  var key = autoTranslateKey(state.currentAccountId, state.currentDialogId);
+  var dialog = currentDialog();
+  dsw.disabled = !key || !dialog;
+  dsw.checked = key ? autoTranslateEnabled(state.currentAccountId, state.currentDialogId) : !!autoTranslateStore.global;
+  if (sub){
+    if (!dialog) sub.textContent = "先选中一个会话，才能单独设置";
+    else if (key && Object.prototype.hasOwnProperty.call(autoTranslateStore.dialogs, key))
+      sub.textContent = "已单独设置，只对「" + (dialog.title || dialog.id) + "」生效（按账号:会话存本机）";
+    else
+      sub.textContent = "跟随总开关；单独拨动后只对「" + (dialog.title || dialog.id) + "」生效";
   }
 }
 
@@ -1322,7 +1410,8 @@ function ensureLocalMessages(dialog){
       state.localMessages[key].push({
         id: null, dir: "in", text: dialog.last_message, time: dialog.last_date,
         senderName: dialog.title || "", mediaType: "", local: false,
-        translation: null, showTranslation: false, translating: false, translationError: null
+        translation: null, translationKey: null, showTranslation: false, translating: false,
+    translationError: null, autoShown: false, autoFailed: false
       });
     }
   }
@@ -1360,7 +1449,7 @@ function loadHistory(dialog, offsetId){
   if (String(state.currentDialogId) === String(dialog.id)) renderChat();
   var path = "/accounts/" + encodeURIComponent(accountId) + "/history?peer_id=" +
     encodeURIComponent(dialog.id) + "&limit=50&offset_id=" + (offsetId || 0);
-  return api(path).then(function(data){
+  return api(path, { timeout: HISTORY_TIMEOUT_MS }).then(function(data){
     var list = Array.isArray(data) ? data : (data && data.messages) || [];
     var incoming = list.map(normalizeHistoryMessage);
     var key = String(accountId) + ":" + String(dialog.id);
@@ -1369,7 +1458,11 @@ function loadHistory(dialog, offsetId){
     existing.forEach(function(m){ if (m.id != null) byId[String(m.id)] = m; });
     incoming.forEach(function(m){
       var old = byId[String(m.id)];
-      if (old){ m.translation = old.translation; m.showTranslation = old.showTranslation; }
+      if (old){
+        m.translation = old.translation; m.translationKey = old.translationKey;
+        m.showTranslation = old.showTranslation; m.autoShown = old.autoShown;
+        m.autoFailed = old.autoFailed;
+      }
     });
     if (offsetId){
       var seen = {};
@@ -1388,8 +1481,8 @@ function loadHistory(dialog, offsetId){
     info.loading = false;
     if (String(state.currentAccountId) === String(accountId) &&
         String(state.currentDialogId) === String(dialog.id)){
-      renderChat();
-      if (offsetId && area) area.scrollTop = area.scrollHeight - prevScrollHeight + prevScrollTop;
+      renderChat(offsetId ? { preserveScroll: true } : { scrollToBottom: true });
+      queueAutoTranslate(accountId, dialog.id);
     }
   }).catch(function(err){
     info.loading = false;
@@ -1440,12 +1533,33 @@ function connectUpdates(){
     }
     renderDialogs();
     renderFolders();
-    if (dialog && String(state.currentDialogId) === String(dialog.id)) renderChat();
+    if (dialog && String(state.currentDialogId) === String(dialog.id)) renderChat({ followNewMessage: true });
+    if (dialog) queueAutoTranslate(accountId, dialog.id);
   });
 }
-function renderChat(){
+var lastChatDialogKey = null;
+function renderChat(options){
+  options = options || {};
   var d = currentDialog();
   var head = $("chatHead"), area = $("messageArea");
+  var dialogKey = d ? String(state.currentAccountId) + ":" + String(d.id) : null;
+  var sameDialog = dialogKey != null && dialogKey === lastChatDialogKey;
+  var prevScrollTop = area.scrollTop;
+  var wasNearBottom = area.scrollHeight - area.scrollTop - area.clientHeight <= 120;
+  var anchorKey = null, anchorOffset = 0;
+  if (sameDialog && !options.scrollToBottom){
+    var areaRect = area.getBoundingClientRect();
+    var rows = area.querySelectorAll(".msg-row[data-msg-key]");
+    for (var ri = 0; ri < rows.length; ri++){
+      var rr = rows[ri].getBoundingClientRect();
+      if (rr.bottom > areaRect.top){
+        anchorKey = rows[ri].getAttribute("data-msg-key");
+        anchorOffset = rr.top - areaRect.top;
+        break;
+      }
+    }
+  }
+  lastChatDialogKey = dialogKey;
   if (!d){
     head.innerHTML = '<div><div class="chat-head-name">未选择会话</div><div class="chat-head-sub">在左侧会话列表点一个会话开始聊天</div></div>';
     area.innerHTML = '<div class="chat-empty">还没有打开的会话<br>选中左侧会话后，这里显示消息</div>';
@@ -1465,6 +1579,9 @@ function renderChat(){
   } else if (info.error && !info.loaded){
     html += '<div class="history-hint">历史消息拉取失败：' + esc(info.error) +
       ' <button type="button" class="msg-translate-btn" id="historyRetryBtn">重试</button></div>';
+  } else if (info.error && info.loaded){
+    html += '<div class="history-hint">更早消息拉取失败：' + esc(info.error) +
+      ' <button type="button" class="msg-translate-btn" id="historyEarlierRetryBtn">重试</button></div>';
   } else if (info.hasMore){
     html += '<button type="button" class="load-earlier" id="loadEarlierBtn"' +
       (info.loading ? " disabled" : "") + ">" +
@@ -1479,29 +1596,155 @@ function renderChat(){
     var transHtml = "";
     if (m.showTranslation){
       if (m.translating) transHtml = '<div class="msg-translation">翻译中…</div>';
-      else if (m.translationError) transHtml = '<div class="msg-translation error">' + esc(m.translationError) + "</div>";
+      else if (m.translationError) transHtml = '<div class="msg-translation error">' + esc(m.translationError) + ' <button type="button" class="msg-translate-btn" data-msg-retry="' + idx + '">重试</button></div>';
       else if (m.translation) transHtml = '<div class="msg-translation">' + esc(m.translation) + "</div>";
     }
     var mediaHtml = m.mediaType ?
       '<span class="msg-media">' + esc(MEDIA_LABELS[m.mediaType] || "[媒体]") + "</span>" +
       (m.text ? "<br>" : "") : "";
-    var btnLabel = m.showTranslation ? "收起译文" : "译";
-    var actionsHtml = m.text ?
-      '<div class="msg-actions"><button type="button" class="msg-translate-btn" data-msg-index="' + idx + '">' + btnLabel + "</button></div>" : "";
-    return '<div class="msg-row' + (out ? " out" : "") + '">' + avatarHtml(name) +
+    var sealTitle = m.showTranslation ? "收起译文" : "翻译这条消息";
+    var sealHtml = m.text ?
+      '<button type="button" class="msg-translate-btn msg-seal-btn' + (m.showTranslation ? " active" : "") +
+      '" data-msg-index="' + idx + '" title="' + sealTitle + '" aria-label="' + sealTitle + '">译</button>' : "";
+    return '<div class="msg-row' + (out ? " out" : "") + '" data-msg-key="' +
+      esc(m.id != null ? "id:" + m.id : "idx:" + idx) + '">' + avatarHtml(name) +
       '<div class="msg-body"><div class="msg-meta">' + esc(name) + (m.time ? " · " + esc(formatTime(m.time)) : "") + "</div>" +
       '<div class="msg-bubble">' + mediaHtml + esc(m.text) + "</div>" +
-      actionsHtml + transHtml + "</div></div>";
+      transHtml + "</div>" + sealHtml + "</div>";
   }).join("");
   area.innerHTML = html;
   area.querySelectorAll(".msg-translate-btn[data-msg-index]").forEach(function(b){
     b.addEventListener("click", function(){ toggleMessageTranslation(Number(b.dataset.msgIndex)); });
   });
+  area.querySelectorAll("[data-msg-retry]").forEach(function(b){
+    b.addEventListener("click", function(){
+      var mm = msgs[Number(b.dataset.msgRetry)];
+      if (mm){ mm.translationError = null; mm.showTranslation = false; }
+      toggleMessageTranslation(Number(b.dataset.msgRetry));
+    });
+  });
   var earlier = $("loadEarlierBtn");
   if (earlier) earlier.addEventListener("click", function(){ loadHistory(d, info.nextOffsetId); });
   var retry = $("historyRetryBtn");
   if (retry) retry.addEventListener("click", function(){ loadHistory(d, 0); });
-  area.scrollTop = area.scrollHeight;
+  var earlierRetry = $("historyEarlierRetryBtn");
+  if (earlierRetry) earlierRetry.addEventListener("click", function(){ loadHistory(d, info.nextOffsetId); });
+  if (options.scrollToBottom || !sameDialog || (options.followNewMessage && wasNearBottom)){
+    area.scrollTop = area.scrollHeight;
+  } else if (anchorKey != null){
+    var anchorRow = area.querySelector('.msg-row[data-msg-key="' + anchorKey.replace(/"/g, "") + '"]');
+    if (anchorRow){
+      var newRect = anchorRow.getBoundingClientRect();
+      var newAreaRect = area.getBoundingClientRect();
+      area.scrollTop += (newRect.top - newAreaRect.top) - anchorOffset;
+    } else {
+      area.scrollTop = prevScrollTop;
+    }
+  } else {
+    area.scrollTop = prevScrollTop;
+  }
+}
+/* 自动翻译队列：并发 3，文本级缓存，已有译文不重译 */
+var autoTranslateQueue = [];
+var autoTranslateRunning = 0;
+var autoTranslateTextCache = {};
+function settingsForDialog(accountId, dialogId){
+  var key = autoTranslateKey(accountId, dialogId);
+  if (key && settingsStore.contacts[key])
+    return Object.assign(clone(DEFAULT_SETTINGS), settingsStore.contacts[key]);
+  return settingsStore.platform;
+}
+function translationCacheKey(s, text){ return s.fromLang + "|" + s.toLang + "|" + text; }
+function queueAutoTranslate(accountId, dialogId){
+  if (isSampleMode()) return;
+  if (!autoTranslateEnabled(accountId, dialogId)) return;
+  var key = autoTranslateKey(accountId, dialogId);
+  var msgs = state.localMessages[key];
+  if (!msgs || !msgs.length) return;
+  var s = settingsForDialog(accountId, dialogId);
+  if (s.fromLang !== "auto" && s.fromLang === s.toLang) return;
+  var changed = false;
+  msgs.forEach(function(m){
+    if (m.dir !== "in" || !m.text || m.translating || m.autoFailed) return;
+    var ck = translationCacheKey(s, m.text);
+    if (m.translation && m.translationKey === ck){
+      if (!m.showTranslation){ m.showTranslation = true; m.autoShown = true; changed = true; }
+      return;
+    }
+    if (autoTranslateTextCache[ck]){
+      m.translation = autoTranslateTextCache[ck];
+      m.translationKey = ck;
+      m.translationError = null;
+      if (!m.showTranslation){ m.showTranslation = true; m.autoShown = true; }
+      changed = true;
+      return;
+    }
+    if (m._autoQueued) return;
+    m._autoQueued = true;
+    m.showTranslation = true;
+    m.autoShown = true;
+    m.translating = true;
+    m.translationError = null;
+    changed = true;
+    autoTranslateQueue.push({ accountId: accountId, dialogId: dialogId, msg: m, settings: s });
+  });
+  if (changed && String(state.currentAccountId) === String(accountId) &&
+      String(state.currentDialogId) === String(dialogId)) renderChat();
+  pumpAutoTranslate();
+}
+function pumpAutoTranslate(){
+  while (autoTranslateRunning < 3 && autoTranslateQueue.length){
+    var job = autoTranslateQueue.shift();
+    var m = job.msg;
+    m._autoQueued = false;
+    if (!autoTranslateEnabled(job.accountId, job.dialogId)){
+      m.translating = false;
+      if (m.autoShown){ m.showTranslation = false; m.autoShown = false; }
+      continue;
+    }
+    var s = job.settings || settingsForDialog(job.accountId, job.dialogId);
+    var ck = translationCacheKey(s, m.text);
+    if (autoTranslateTextCache[ck]){
+      m.translation = autoTranslateTextCache[ck];
+      m.translationKey = ck;
+      m.translating = false;
+      continue;
+    }
+    autoTranslateRunning++;
+    (function(job, m, ck, s){
+      translateText(m.text, s.fromLang, s.toLang).then(function(out){
+        autoTranslateTextCache[ck] = out;
+        m.translation = out;
+        m.translationKey = ck;
+        m.translationError = null;
+        m.autoFailed = false;
+        if (autoTranslateEnabled(job.accountId, job.dialogId)){
+          m.showTranslation = true;
+          m.autoShown = true;
+        } else if (m.autoShown){
+          m.showTranslation = false;
+          m.autoShown = false;
+        }
+      }).catch(function(err){
+        m.autoFailed = true;
+        m.translationError = "翻译失败：" + err.message + "（桥未连接时无法翻译）";
+      }).then(function(){
+        m.translating = false;
+        autoTranslateRunning--;
+        if (String(state.currentAccountId) === String(job.accountId) &&
+            String(state.currentDialogId) === String(job.dialogId)) renderChat();
+        pumpAutoTranslate();
+      });
+    })(job, m, ck, s);
+  }
+}
+function hideAutoTranslations(accountId, dialogId){
+  var msgs = state.localMessages[autoTranslateKey(accountId, dialogId)] || [];
+  msgs.forEach(function(m){
+    if (m.autoShown && !m.translating){ m.showTranslation = false; m.autoShown = false; }
+  });
+  if (String(state.currentAccountId) === String(accountId) &&
+      String(state.currentDialogId) === String(dialogId)) renderChat();
 }
 function toggleMessageTranslation(idx){
   var d = currentDialog();
@@ -1511,6 +1754,7 @@ function toggleMessageTranslation(idx){
   if (!m) return;
   if (m.showTranslation && !m.translating){
     m.showTranslation = false;
+    m.autoShown = false;
     renderChat();
     return;
   }
@@ -1518,10 +1762,13 @@ function toggleMessageTranslation(idx){
   if (m.translation){ renderChat(); return; }
   m.translating = true;
   m.translationError = null;
+  m.autoFailed = false;
   renderChat();
   var s = activeSettings();
   translateText(m.text, s.fromLang, s.toLang).then(function(out){
     m.translation = out;
+    m.translationKey = translationCacheKey(s, m.text);
+    autoTranslateTextCache[m.translationKey] = out;
     m.translating = false;
     renderChat();
   }).catch(function(err){
@@ -1661,6 +1908,7 @@ function selectDialog(dialogId){
   renderChat();
   renderSettings();
   maybeLoadHistory();
+  queueAutoTranslate(state.currentAccountId, dialogId);
 }
 function renderAll(){
   renderAccounts();
@@ -1715,7 +1963,7 @@ function doSend(textToSend, isTranslation){
     clearPreview();
     setSendStatus(isTranslation ? "译文已发送。" : "已发送。", "ok");
     renderDialogs();
-    renderChat();
+    renderChat({ scrollToBottom: true });
   }).catch(function(err){
     setSendStatus("发送失败：" + err.message, "error");
   }).then(function(){
@@ -2138,8 +2386,8 @@ function bindEvents(){
       renderSettings();
     });
   });
-  $("fromLangSelect").addEventListener("change", function(e){ updateSetting({ fromLang: e.target.value }); });
-  $("toLangSelect").addEventListener("change", function(e){ updateSetting({ toLang: e.target.value }); });
+  $("fromLangSelect").addEventListener("change", function(e){ updateSetting({ fromLang: e.target.value }); queueAutoTranslate(state.currentAccountId, state.currentDialogId); });
+  $("toLangSelect").addEventListener("change", function(e){ updateSetting({ toLang: e.target.value }); queueAutoTranslate(state.currentAccountId, state.currentDialogId); });
   $("sendLangSelect").addEventListener("change", function(e){
     updateSetting({ sendLang: e.target.value });
     clearPreview();
@@ -2170,6 +2418,35 @@ function bindEvents(){
       setSendStatus("发送前预览已关闭，Enter 直接发送原文。");
     } else {
       setSendStatus("发送前预览已开启，Enter 先生成译文预览。");
+    }
+  });
+  $("autoTranslateGlobalSwitch").addEventListener("change", function(e){
+    autoTranslateStore.global = !!e.target.checked;
+    saveAutoTranslateStore();
+    renderAutoTranslateSwitches();
+    if (autoTranslateStore.global){
+      toast("收信自动翻译已开启（总开关）");
+      queueAutoTranslate(state.currentAccountId, state.currentDialogId);
+    } else {
+      toast("收信自动翻译总开关已关闭，恢复手动点印章（单独开启的会话除外）");
+      if (!autoTranslateEnabled(state.currentAccountId, state.currentDialogId))
+        hideAutoTranslations(state.currentAccountId, state.currentDialogId);
+    }
+  });
+  $("autoTranslateDialogSwitch").addEventListener("change", function(e){
+    var key = autoTranslateKey(state.currentAccountId, state.currentDialogId);
+    if (!key){ e.target.checked = !!autoTranslateStore.global; toast("先选中一个会话"); return; }
+    autoTranslateStore.dialogs[key] = !!e.target.checked;
+    saveAutoTranslateStore();
+    renderAutoTranslateSwitches();
+    if (e.target.checked){
+      toast("当前会话自动翻译已开启");
+      var msgs = state.localMessages[key] || [];
+      msgs.forEach(function(m){ m.autoFailed = false; });
+      queueAutoTranslate(state.currentAccountId, state.currentDialogId);
+    } else {
+      toast("当前会话自动翻译已关闭，恢复手动点印章");
+      hideAutoTranslations(state.currentAccountId, state.currentDialogId);
     }
   });
   $("colorPalette").innerHTML = COLOR_OPTIONS.map(function(c){
@@ -2275,6 +2552,7 @@ function bindEvents(){
 
 /* ================= 启动 ================= */
 loadSettingsStore();
+loadAutoTranslateStore();
 renderPlatforms();
 bindEvents();
 // ---- 群发（弹窗式新建群发，仿 NexaChat） ----
@@ -2364,13 +2642,13 @@ function syncBcChips(){
 }
 function bcPoll(){
   if(!bcTaskId) return;
-  fetch(BRIDGE+"/accounts/"+encodeURIComponent(state.currentAccountId)+"/broadcast/"+encodeURIComponent(bcTaskId))
+  bridgeFetch(BRIDGE+"/accounts/"+encodeURIComponent(state.currentAccountId)+"/broadcast/"+encodeURIComponent(bcTaskId))
    .then(function(r){return r.json();}).then(function(d){
      var stLabel={scheduled:"已定时，等待发送时间",running:"发送中",done:"已完成",cancelled:"已取消",failed:"已暂停（连续失败）"}[d.status]||d.status;
      $("bcProgress").textContent="状态 "+stLabel+(d.schedule_at&&d.status==="scheduled"?"（"+new Date(d.schedule_at*1000).toLocaleString()+"）":"")+"：共 "+d.total+"，已发 "+d.sent+"，失败 "+d.failed+(d.has_photo?"，带图":"");
      if(d.status==="running"||d.status==="scheduled"){ bcTimer=setTimeout(bcPoll,2000); }
      else { $("bcCancel").disabled=true; $("bcRetry").disabled=!(d.failed>0); $("bcStart").disabled=false; }
-   }).catch(function(e){ $("bcProgress").textContent="查询失败: "+e; });
+   }).catch(function(e){ $("bcProgress").textContent="查询失败（"+(e&&e.message||e)+"），5 秒后自动重试…"; bcTimer=setTimeout(bcPoll,5000); });
 }
 function bindBroadcast(){
   if(!$("bcStart")) return;
@@ -2434,7 +2712,7 @@ function bindBroadcast(){
     $("bcError").textContent=""; $("bcStart").disabled=true;
     var names={}; state.dialogs.forEach(function(d){ if(bcChecked[String(d.id)]) names[String(d.id)]=d.title||""; });
     var startBc=function(photoToken){
-      return fetch(BRIDGE+"/accounts/"+encodeURIComponent(state.currentAccountId)+"/broadcast",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({
+      return bridgeFetch(BRIDGE+"/accounts/"+encodeURIComponent(state.currentAccountId)+"/broadcast",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({
         peer_ids:peers, peer_names:names, text:text, photo_token:photoToken||"", schedule_at:scheduleAt,
         interval_min_sec:Number($("bcMin").value)||0, interval_max_sec:Number($("bcMax").value)||0,
         rest_every:Number($("bcRestEvery").value)||0, rest_min_sec:Number($("bcRestMin").value)||0,
@@ -2444,7 +2722,7 @@ function bindBroadcast(){
     var flow;
     if(bcPhotoFile){
       var fd=new FormData(); fd.append("photo",bcPhotoFile);
-      flow=fetch(BRIDGE+"/accounts/"+encodeURIComponent(state.currentAccountId)+"/upload-photo",{method:"POST",body:fd})
+      flow=bridgeFetch(BRIDGE+"/accounts/"+encodeURIComponent(state.currentAccountId)+"/upload-photo",{method:"POST",body:fd})
         .then(function(r){return r.json();})
         .then(function(d){ if(!d.ok) throw new Error(d.error||"图片上传失败"); return startBc(d.photo_token); });
     } else flow=startBc("");
@@ -2458,12 +2736,12 @@ function bindBroadcast(){
   });
   $("bcCancel").addEventListener("click",function(){
     if(!bcTaskId) return;
-    fetch(BRIDGE+"/accounts/"+encodeURIComponent(state.currentAccountId)+"/broadcast/"+encodeURIComponent(bcTaskId)+"/cancel",{method:"POST"}).then(bcPoll);
+    bridgeFetch(BRIDGE+"/accounts/"+encodeURIComponent(state.currentAccountId)+"/broadcast/"+encodeURIComponent(bcTaskId)+"/cancel",{method:"POST"}).then(bcPoll).catch(function(e){ toast("取消失败："+e.message+"，可再点取消重试"); });
   });
   $("bcRetry").addEventListener("click",function(){
     if(!bcTaskId) return;
     $("bcRetry").disabled=true; $("bcCancel").disabled=false;
-    fetch(BRIDGE+"/accounts/"+encodeURIComponent(state.currentAccountId)+"/broadcast/"+encodeURIComponent(bcTaskId)+"/retry",{method:"POST"}).then(bcPoll);
+    bridgeFetch(BRIDGE+"/accounts/"+encodeURIComponent(state.currentAccountId)+"/broadcast/"+encodeURIComponent(bcTaskId)+"/retry",{method:"POST"}).then(bcPoll).catch(function(e){ $("bcRetry").disabled=false; toast("重发失败："+e.message+"，可再点重发重试"); });
   });
   renderBcList();
 }
