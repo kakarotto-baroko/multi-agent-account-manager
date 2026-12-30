@@ -25,6 +25,8 @@ mod proxy_bridge;
 mod self_hosted_sync;
 mod session_manager;
 mod singbox_sidecar;
+#[cfg(desktop)]
+mod tg_bridge_sidecar;
 mod site_adapters;
 mod storage;
 mod sync_bundle;
@@ -4135,6 +4137,8 @@ pub fn run() {
       std::thread::spawn(move || cleanup_stale_dropped_attachments(cleanup_dir));
       let session_mgr = Arc::new(SessionManager::new(app_data_dir));
       app.manage(Arc::clone(&session_mgr));
+      #[cfg(desktop)]
+      tg_bridge_sidecar::spawn(&app.path().app_data_dir()?);
 
       #[cfg(desktop)]
       {
@@ -4802,6 +4806,8 @@ pub fn run() {
         }
         extensions::on_app_exit();
         singbox_sidecar::shutdown_all();
+        #[cfg(desktop)]
+        tg_bridge_sidecar::shutdown();
       }
       #[cfg(target_os = "macos")]
       if let tauri::RunEvent::Reopen {

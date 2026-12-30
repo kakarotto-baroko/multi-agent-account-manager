@@ -3769,7 +3769,7 @@ function setChatPlatformFilter(next: string): void {
 }
 
 const mobileCollapsedGroups = new Set<string>(loadStringSetStorage(MOBILE_COLLAPSED_GROUPS_KEY));
-type DesktopTab = "chats" | "contacts" | "pools" | "notes" | (string & {});
+type DesktopTab = "chats" | "contacts" | "pools" | "notes" | "social" | (string & {});
 let desktopTab: DesktopTab = "chats";
 let desktopSearchQuery = "";
 let desktopQuickMenuOpen = false;
@@ -7390,6 +7390,7 @@ function renderDesktopTopCapsuleBar(state: ManagerSnapshot): string {
           <button class="lg-topbar-chip ${desktopTab === "contacts" ? "active" : ""}" data-desktop-tab="contacts" type="button">${tHtml("通讯录")}</button>
           <button class="lg-topbar-chip ${desktopTab === "pools" ? "active" : ""}" data-desktop-tab="pools" type="button">${tHtml("代理池")}</button>
           <button class="lg-topbar-chip ${desktopTab === "notes" ? "active" : ""}" data-desktop-tab="notes" type="button">${tHtml("笔记本")}</button>
+          <button class="lg-topbar-chip ${desktopTab === "social" ? "active" : ""}" data-desktop-tab="social" type="button">${tHtml("社交")}</button>
           ${extTabsHtml}
           <button id="topbar-thanks-btn" class="lg-topbar-chip thanks-chip ${modal.kind === "thanks" ? "active" : ""}" title="${tHtml("特别感谢 · 赞赏支持名单")}" type="button">♥ ${tHtml("特别感谢")}</button>
           ${renderSponsorsTopbarChip()}
@@ -22165,6 +22166,7 @@ function render(): void {
     const splitExtCtx = splitWorkspaceActive && socialExtTab?.renderSplitStage
       ? buildDesktopExtensionContext(snapshot)
       : null;
+    const prevSocialFrame = root.querySelector<HTMLIFrameElement>("#wx-social-frame");
     root.innerHTML = `
       <div class="desktop-shell wx-desktop ${snapshot.platform === "windows" ? "is-windows" : snapshot.platform === "macos" ? "is-macos" : snapshot.platform === "linux" ? "is-linux" : ""}">
         <div class="lg-blobs" aria-hidden="true">
@@ -22177,6 +22179,7 @@ function render(): void {
         ${renderGlobalNoticeStrip("desktop")}
         ${renderSponsorBannerStrip("desktop")}
         <div class="wx-workspace-body">
+          ${desktopTab === "social" ? `<section class="wx-social-stage" style="flex:1 1 0%;min-width:0;display:flex;"><iframe id="wx-social-frame" src="./social.html" title="${tHtml("社交")}" style="flex:1 1 auto;width:100%;height:100%;border:0;background:#fff;"></iframe></section>` : `
           ${splitLeftVisible ? renderDesktopLeftRail(snapshot) : ""}
           ${
             splitLeftVisible
@@ -22224,6 +22227,7 @@ function render(): void {
                 })()
               : ""
           }
+          `}
         </div>
         ${renderDesktopControlFloatingBar()}
         ${renderDesktopNoticeToast(snapshot)}
@@ -22231,6 +22235,12 @@ function render(): void {
         ${renderModal(snapshot, provider)}
       </div>
     `;
+    if (prevSocialFrame) {
+      const nextSocialFrame = root.querySelector<HTMLIFrameElement>("#wx-social-frame");
+      if (nextSocialFrame && nextSocialFrame !== prevSocialFrame) {
+        nextSocialFrame.replaceWith(prevSocialFrame);
+      }
+    }
     applyDesktopSidebarDom(false);
     syncDesktopLeftPaneWidthToBackend(false);
   }
