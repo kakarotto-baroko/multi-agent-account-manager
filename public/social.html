@@ -14,6 +14,34 @@
   --radius:10px; --radius-sm:7px;
   --shadow:0 10px 36px rgba(20,28,45,.16);
 }
+html[data-theme="dark"]{
+  --bg:#14161c; --panel:#1d2029; --panel-2:#232733; --border:#2e3342; --border-strong:#3d4356;
+  --text:#e6e9f2; --muted:#9aa3b5; --faint:#6e7789;
+  --accent:#4d84ff; --accent-hover:#6b99ff; --accent-soft:#22304f;
+  --amber:#e8a33d; --amber-soft:#3a2d16;
+  --translation-color:#7ea6ff;
+  --shadow:0 10px 36px rgba(0,0,0,.5);
+}
+html[data-theme="dark"] ::-webkit-scrollbar-thumb{background:#3d4356}
+html[data-theme="dark"] .platform-badge{background:#262b38;color:#8b94a7}
+html[data-theme="dark"] .acct-menu-btn:hover,html[data-theme="dark"] .modal-close:hover,html[data-theme="dark"] .modal-nav button:hover{background:#262b38}
+html[data-theme="dark"] .account-menu button.danger:hover{background:#3d2226}
+html[data-theme="dark"] .unread-badge.zero,html[data-theme="dark"] .folder-count,html[data-theme="dark"] .kind-tag,html[data-theme="dark"] .step .step-num,html[data-theme="dark"] .scope-switch{background:#262b38}
+html[data-theme="dark"] .folder-item.active .folder-count,html[data-theme="dark"] .scope-switch button.active{background:var(--panel)}
+html[data-theme="dark"] .search-box:focus{background:var(--panel)}
+html[data-theme="dark"] .data-status{background:#17301f;color:#5fce96;border-color:#245c38}
+html[data-theme="dark"] .data-status.sample{background:var(--amber-soft);color:#e8b45c;border-color:#5c451c}
+html[data-theme="dark"] .kind-tag.group{background:#22304f}
+html[data-theme="dark"] .kind-tag.channel{background:#2e2547;color:#a78bfa}
+html[data-theme="dark"] .history-hint{background:#262b38}
+html[data-theme="dark"] .preview-bar.failed{background:#3d2226}
+html[data-theme="dark"] .switch .track{background:#3d4356}
+html[data-theme="dark"] kbd{background:var(--panel-2)}
+html[data-theme="dark"] .nav-na,html[data-theme="dark"] .na-tag{background:#262b38}
+html[data-theme="dark"] .notice-bar{border-color:#5c451c;color:#e8b45c}
+html[data-theme="dark"] .btn-primary:disabled{background:#33415e}
+html[data-theme="dark"] .toast{background:#e6e9f2;color:#1c2330}
+html[data-theme="dark"] input,html[data-theme="dark"] select,html[data-theme="dark"] textarea{color-scheme:dark}
 *{box-sizing:border-box;margin:0;padding:0}
 html,body{height:100%}
 body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;background:var(--bg);color:var(--text);font-size:14px;display:flex;flex-direction:column;overflow:hidden}
@@ -810,6 +838,22 @@ kbd{background:#fff;border:1px solid var(--border-strong);border-bottom-width:2p
 <div class="toast" id="toast"></div>
 
 <script>
+/* 主题跟随壳：postMessage 同步 + 同源 localStorage 兜底首帧 */
+(function(){
+  function applyTheme(t){ if(t==="dark"||t==="light") document.documentElement.dataset.theme=t; }
+  try{
+    var m=localStorage.getItem("maam_theme_mode");
+    if(m==="dark"||m==="light") applyTheme(m);
+    else if(m==="system") applyTheme(window.matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light");
+  }catch(e){}
+  window.addEventListener("message",function(ev){
+    var d=ev.data;
+    if(d&&d.type==="maam-theme") applyTheme(d.theme);
+  });
+  if(window.parent&&window.parent!==window) window.parent.postMessage({type:"maam-theme-request"},"*");
+})();
+</script>
+<script>
 "use strict";
 var BRIDGE = "http://127.0.0.1:18890";
 
@@ -954,6 +998,7 @@ var state = {
   aggregate: false,
   search: "",
   sampleAccounts: false,
+  connecting: true, /* 首连/重连中：显连接中，不显样例 */
   sampleDialogs: false,
   localMessages: {},   /* accountId:dialogId -> [{id,dir:"in"|"out", text, time, senderName, mediaType, translation, showTranslation, translating}] */
   historyState: {},    /* accountId:dialogId -> {loaded, loading, hasMore, nextOffsetId, error} */
@@ -1376,7 +1421,13 @@ function renderDialogs(){
 function renderDataStatus(){
   var bar = $("dataStatus"), text = $("dataStatusText");
   var sample = isSampleMode();
-  bar.classList.toggle("sample", sample);
+  bar.classList.toggle("sample", sample || state.connecting);
+  if (state.connecting){
+    text.textContent = "正在连接桥…账号连接 TG 需要几秒，连上自动显示真数据。";
+    $("bridgeDot").classList.remove("on");
+    $("bridgeState").textContent = "桥连接中…";
+    return;
+  }
   if (sample){
     text.textContent = "样例数据：桥接口未连通（" + BRIDGE + "），下面是演示会话，禁止发送。";
   } else {
@@ -1801,42 +1852,56 @@ function setSendStatus(msg, cls){
 }
 
 /* ================= 加载账号与会话 ================= */
+function sleepMs(ms){ return new Promise(function(r){ setTimeout(r, ms); }); }
 function loadAccounts(preferId){
-  return api("/accounts").then(function(data){
-    var list = Array.isArray(data) ? data : (data && data.accounts) || [];
-    state.accounts = list;
-    state.sampleAccounts = false;
-    if (!list.length){
-      state.currentAccountId = null;
-      state.currentDialogId = null;
-      state.aggregate = false;
-      state.dialogs = [];
+  state.connecting = true;
+  renderDataStatus();
+  var deadline = Date.now() + 45000;
+  function attempt(){
+    return api("/accounts", { timeout: 4000 }).then(function(data){
+      var list = Array.isArray(data) ? data : (data && data.accounts) || [];
+      state.accounts = list;
+      state.sampleAccounts = false;
+      if (!list.length){
+        state.connecting = false;
+        state.currentAccountId = null;
+        state.currentDialogId = null;
+        state.aggregate = false;
+        state.dialogs = [];
+        state.dialogsByAccount = {};
+        state.sampleDialogs = false;
+        if (state.updatesSource){ state.updatesSource.close(); state.updatesSource = null; state.updatesAccountId = null; }
+        renderAll();
+        setSendStatus("桥已连接，但还没有账号，点「新建会话」创建 TG 会话。", "warn");
+        return null;
+      }
+      var target = null;
+      list.forEach(function(a){ if (preferId != null && String(a.id) === String(preferId)) target = a; });
+      state.currentAccountId = target ? target.id : list[0].id;
+      renderAccounts(); /* 账号先上屏，会话随后 */
+      renderDataStatus();
+      return loadDialogs();
+    }).catch(function(err){
+      if (Date.now() < deadline){
+        return sleepMs(1000).then(attempt); /* 桥刚启动/未就绪：重试，不进样例 */
+      }
+      state.connecting = false;
+      state.accounts = clone(SAMPLE_ACCOUNTS);
+      state.sampleAccounts = true;
+      state.currentAccountId = SAMPLE_ACCOUNTS[0].id;
+      state.dialogs = clone(SAMPLE_DIALOGS);
       state.dialogsByAccount = {};
-      state.sampleDialogs = false;
-      if (state.updatesSource){ state.updatesSource.close(); state.updatesSource = null; state.updatesAccountId = null; }
+      state.accounts.forEach(function(a, i){
+        state.dialogsByAccount[String(a.id)] = i === 0 ? clone(SAMPLE_DIALOGS) : clone(SAMPLE_DIALOGS.slice(i, i + 2));
+      });
+      state.sampleDialogs = true;
+      state.currentDialogId = state.dialogs[0] ? state.dialogs[0].id : null;
       renderAll();
-      setSendStatus("桥已连接，但还没有账号，点「新建会话」创建 TG 会话。", "warn");
+      setSendStatus("样例模式：桥接口未连通，禁止发送。启动桥后点「刷新」加载真数据。", "warn");
       return null;
-    }
-    var target = null;
-    list.forEach(function(a){ if (preferId != null && String(a.id) === String(preferId)) target = a; });
-    state.currentAccountId = target ? target.id : list[0].id;
-    return loadDialogs();
-  }).catch(function(){
-    state.accounts = clone(SAMPLE_ACCOUNTS);
-    state.sampleAccounts = true;
-    state.currentAccountId = SAMPLE_ACCOUNTS[0].id;
-    state.dialogs = clone(SAMPLE_DIALOGS);
-    state.dialogsByAccount = {};
-    state.accounts.forEach(function(a, i){
-      state.dialogsByAccount[String(a.id)] = i === 0 ? clone(SAMPLE_DIALOGS) : clone(SAMPLE_DIALOGS.slice(i, i + 2));
     });
-    state.sampleDialogs = true;
-    state.currentDialogId = state.dialogs[0] ? state.dialogs[0].id : null;
-    renderAll();
-    setSendStatus("样例模式：桥接口未连通，禁止发送。启动桥后点「刷新」加载真数据。", "warn");
-    return null;
-  });
+  }
+  return attempt();
 }
 function loadDialogs(){
   var accountId = state.currentAccountId;
@@ -1852,7 +1917,10 @@ function loadDialogs(){
     loadAllDialogs();
     return Promise.resolve();
   }
-  return api("/accounts/" + encodeURIComponent(accountId) + "/dialogs").then(function(data){
+  loadFolders(accountId); /* 与会话并行拉，不串行等 */
+  return api("/accounts/" + encodeURIComponent(accountId) + "/dialogs", { timeout: 20000 }).then(function(data){
+    state.connecting = false;
+    state._dialogRetryUntil = 0;
     var list = (data && data.dialogs) || (Array.isArray(data) ? data : []);
     state.dialogs = list;
     state.dialogsByAccount[String(accountId)] = list;
@@ -1862,8 +1930,23 @@ function loadDialogs(){
     connectUpdates();
     maybeLoadHistory();
     loadAllDialogs();
-    loadFolders(accountId);
-  }).catch(function(){
+  }).catch(function(err){
+    /* 账号还在连 TG（桥 waitReady 超时）：重试到连上，不拿样例冒充 */
+    var acctR = currentAccount();
+    if ((state.connecting || (acctR && acctR.status === "connecting")) && !state._dialogRetryUntil) state._dialogRetryUntil = Date.now() + 90000;
+    if ((state.connecting || (acctR && acctR.status === "connecting")) && Date.now() < state._dialogRetryUntil){
+      state.connecting = true;
+      renderDataStatus();
+      return sleepMs(2000).then(function(){
+        return api("/accounts").then(function(d2){
+          var l2 = (d2 && d2.accounts) || [];
+          if (l2.length) state.accounts = l2;
+          renderAccounts();
+        }).catch(function(){}).then(function(){ return loadDialogs(); });
+      });
+    }
+    state._dialogRetryUntil = 0;
+    state.connecting = false;
     var acct2 = currentAccount();
     if (acct2 && !acct2.online){
       /* 账号离线/连接异常：空状态如实显示，不拿样例冒充 */

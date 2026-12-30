@@ -2923,9 +2923,15 @@ function effectiveTheme(): "light" | "dark" {
   return themeMode;
 }
 
+function postThemeToSocialFrame(): void {
+  const frame = document.querySelector<HTMLIFrameElement>("#wx-social-frame");
+  frame?.contentWindow?.postMessage({ type: "maam-theme", theme: effectiveTheme() }, "*");
+}
+
 function applyTheme(): void {
   const effective = effectiveTheme();
   document.documentElement.dataset.theme = effective;
+  postThemeToSocialFrame();
   void invoke("set_app_theme", {
     mode: themeMode,
     effectiveDark: effective === "dark",
@@ -2956,6 +2962,11 @@ function cycleThemeMode(): void {
 }
 
 applyTheme();
+(window as unknown as { __maamPostTheme?: () => void }).__maamPostTheme = postThemeToSocialFrame;
+window.addEventListener("message", (ev) => {
+  if ((ev.data as { type?: string } | null)?.type === "maam-theme-request") postThemeToSocialFrame();
+});
+systemDarkQuery.addEventListener?.("change", () => { if (themeMode === "system") applyTheme(); });
 
 const APPEARANCE_STORAGE_KEY = "maam_appearance_v1";
 const ACCENT_PRESETS: Array<{ label: string; color: string }> = [
@@ -22210,7 +22221,7 @@ function render(): void {
         ${renderGlobalNoticeStrip("desktop")}
         ${renderSponsorBannerStrip("desktop")}
         <div class="wx-workspace-body">
-          ${desktopTab === "social" ? `<section class="wx-social-stage" style="position:absolute;inset:0;min-width:0;min-height:0;overflow:hidden;"><iframe id="wx-social-frame" src="./social.html" title="${tHtml("社交")}" style="position:absolute;inset:0;display:block;width:100%;height:100%;border:0;background:#fff;"></iframe></section>` : `
+          ${desktopTab === "social" ? `<section class="wx-social-stage" style="position:absolute;inset:0;min-width:0;min-height:0;overflow:hidden;"><iframe id="wx-social-frame" src="./social.html" title="${tHtml("社交")}" style="position:absolute;inset:0;display:block;width:100%;height:100%;border:0;background:transparent;" onload="window.__maamPostTheme&&window.__maamPostTheme()"></iframe></section>` : `
           ${splitLeftVisible ? renderDesktopLeftRail(snapshot) : ""}
           ${
             splitLeftVisible
@@ -22277,6 +22288,7 @@ function render(): void {
     if (desktopTab === "social") {
       fitSocialStage();
       requestAnimationFrame(() => fitSocialStage());
+      postThemeToSocialFrame();
     }
     syncDesktopLeftPaneWidthToBackend(false);
   }
