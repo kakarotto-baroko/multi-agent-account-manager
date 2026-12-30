@@ -174,6 +174,9 @@ func (s *server) handleHistory(w http.ResponseWriter, r *http.Request) {
 		Date       int    `json:"date"`
 		SenderName string `json:"sender_name"`
 		MediaType  string `json:"media_type"`
+		HasMedia   bool   `json:"has_media"`
+		MediaName  string `json:"media_name,omitempty"`
+		MediaSize  int64  `json:"media_size,omitempty"`
 	}
 	out := []historyOut{}
 	for _, m := range rawMessages {
@@ -197,12 +200,17 @@ func (s *server) handleHistory(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		mediaType := ""
+		hasMedia := false
+		mediaName := ""
+		var mediaSize int64
 		if media, ok := msg.GetMedia(); ok {
 			mediaType = mediaTypeOf(media)
+			hasMedia, mediaName, mediaSize = mediaMetaOf(media)
 		}
 		out = append(out, historyOut{
 			ID: msg.ID, PeerID: pid, Out: msg.Out, Text: msg.Message,
 			Date: msg.Date, SenderName: sender, MediaType: mediaType,
+			HasMedia: hasMedia, MediaName: mediaName, MediaSize: mediaSize,
 		})
 	}
 	// API 返回新→旧，界面要旧→新

@@ -140,6 +140,11 @@ input,select,textarea{font:inherit;color:inherit}
 .load-earlier:hover{border-color:var(--accent)}
 .load-earlier:disabled{color:var(--faint);cursor:default}
 .msg-media{display:inline-block;font-size:12px;font-weight:600;opacity:.75;margin-bottom:2px}
+.msg-media-img{display:block;max-width:320px;max-height:320px;border-radius:8px;cursor:zoom-in}
+.msg-media-video{display:block;max-width:360px;max-height:320px;border-radius:8px;background:#000}
+.msg-media-audio{display:block;width:260px;max-width:100%}
+.msg-media-file{display:inline-block;font-weight:600;text-decoration:underline}
+.msg-media-size{font-size:12px;opacity:.7;margin-left:6px}
 .msg-row{display:flex;gap:9px;max-width:76%}
 .msg-row.out{align-self:flex-end;flex-direction:row-reverse}
 .msg-row .avatar{width:32px;height:32px;font-size:12px}
@@ -372,6 +377,8 @@ kbd{background:#fff;border:1px solid var(--border-strong);border-bottom-width:2p
       <div class="preview-hint" id="previewHint"></div>
     </div>
     <div class="composer">
+      <button class="btn-ghost" type="button" id="attachBtn" title="发送图片/文件（限 50MB）">附件</button>
+      <input type="file" id="attachInput" style="display:none">
       <textarea id="composerInput" rows="1" placeholder="输入消息…（Enter 发送，Shift+Enter 换行）"></textarea>
       <button class="btn-ghost" type="button" id="previewBtn">译预览</button>
       <button class="btn-primary" type="button" id="sendBtn">发送</button>
@@ -1428,10 +1435,43 @@ var MEDIA_LABELS = { photo: "[图片]", video: "[视频]", video_note: "[视频�
   venue: "[地点]", contact: "[联系人]", webpage: "[链接]", poll: "[投票]", dice: "[骰子]",
   game: "[游戏]", invoice: "[账单]", story: "[故事]", giveaway: "[抽奖]",
   paid_media: "[付费媒体]", todo: "[待办]", video_stream: "[直播]", unsupported: "[媒体]" };
+function mediaUrl(dialogId, msgId){
+  return BRIDGE + "/accounts/" + encodeURIComponent(state.currentAccountId) +
+    "/media?peer_id=" + encodeURIComponent(dialogId) + "&msg_id=" + encodeURIComponent(msgId);
+}
+function formatBytes(n){
+  if (!n) return "";
+  if (n < 1024) return n + " B";
+  if (n < 1048576) return (n / 1024).toFixed(1) + " KB";
+  return (n / 1048576).toFixed(1) + " MB";
+}
+function mediaHtmlFor(m, dialog){
+  if (!m.mediaType) return "";
+  var label = '<span class="msg-media">' + esc(MEDIA_LABELS[m.mediaType] || "[媒体]") + "</span>";
+  if (!m.hasMedia || m.id == null || isSampleMode()) return label + (m.text ? "<br>" : "");
+  var url = mediaUrl(dialog.id, m.id);
+  var body = "";
+  if (m.mediaType === "photo" || m.mediaType === "sticker"){
+    body = '<a href="' + esc(url) + '" target="_blank" rel="noopener" title="点开大图">' +
+      '<img class="msg-media-img" src="' + esc(url) + '" alt="[图片]" loading="lazy"></a>';
+  } else if (m.mediaType === "video" || m.mediaType === "video_note" || m.mediaType === "animation"){
+    body = '<video class="msg-media-video" src="' + esc(url) + '" controls preload="metadata"></video>';
+  } else if (m.mediaType === "voice" || m.mediaType === "audio"){
+    body = '<audio class="msg-media-audio" src="' + esc(url) + '" controls preload="metadata"></audio>';
+  } else if (m.mediaType === "document"){
+    body = '<a class="msg-media-file" href="' + esc(url) + '" download="' + esc(m.mediaName || "file") + '">' +
+      esc(m.mediaName || "下载文件") + "</a>" +
+      (m.mediaSize ? '<span class="msg-media-size">' + esc(formatBytes(m.mediaSize)) + "</span>" : "");
+  } else {
+    return label + (m.text ? "<br>" : "");
+  }
+  return body + (m.text ? "<br>" : "");
+}
 function normalizeHistoryMessage(m){
   return {
     id: m.id, dir: m.out ? "out" : "in", text: m.text || "", time: m.date,
     senderName: m.sender_name || "", mediaType: m.media_type || "", local: false,
+    hasMedia: !!m.has_media, mediaName: m.media_name || "", mediaSize: m.media_size || 0,
     translation: null, showTranslation: false, translating: false, translationError: null
   };
 }
@@ -1599,9 +1639,7 @@ function renderChat(options){
       else if (m.translationError) transHtml = '<div class="msg-translation error">' + esc(m.translationError) + ' <button type="button" class="msg-translate-btn" data-msg-retry="' + idx + '">重试</button></div>';
       else if (m.translation) transHtml = '<div class="msg-translation">' + esc(m.translation) + "</div>";
     }
-    var mediaHtml = m.mediaType ?
-      '<span class="msg-media">' + esc(MEDIA_LABELS[m.mediaType] || "[媒体]") + "</span>" +
-      (m.text ? "<br>" : "") : "";
+    var mediaHtml = mediaHtmlFor(m, d);
     var sealTitle = m.showTranslation ? "收起译文" : "翻译这条消息";
     var sealHtml = m.text ?
       '<button type="button" class="msg-translate-btn msg-seal-btn' + (m.showTranslation ? " active" : "") +
@@ -2484,6 +2522,61 @@ function bindEvents(){
     }
   });
   $("sendBtn").addEventListener("click", handleSendIntent);
+  $("attachBtn").addEventListener("click", function(){
+    if (!currentDialog()){ setSendStatus("先在左侧选中一个会话，再发附件。", "error"); return; }
+    if (isSampleMode()){ setSendStatus("样例模式禁止发送附件，连接桥后再发。", "error"); toast("样例模式禁止发送"); return; }
+    $("attachInput").click();
+  });
+  $("attachInput").addEventListener("change", function(){
+    var input = $("attachInput");
+    var file = input.files && input.files[0];
+    input.value = "";
+    if (!file) return;
+    var d = currentDialog();
+    if (!d || state.sending) return;
+    if (file.size > 50 * 1024 * 1024){ setSendStatus("文件超过 50MB，未发送。", "error"); toast("文件超过 50MB"); return; }
+    var caption = composer.value.trim();
+    var fd = new FormData();
+    fd.append("peer_id", d.id);
+    fd.append("caption", caption);
+    fd.append("file", file);
+    state.sending = true;
+    $("sendBtn").disabled = true;
+    $("attachBtn").disabled = true;
+    setSendStatus("附件发送中：" + file.name + " …");
+    bridgeFetch(BRIDGE + "/accounts/" + encodeURIComponent(state.currentAccountId) + "/send-file",
+      { method: "POST", body: fd }, 180000).then(function(res){
+      return res.text().then(function(text){
+        var data = null;
+        try { data = JSON.parse(text); } catch (e) {}
+        if (!res.ok || !data || !data.ok)
+          throw new Error((data && data.error) || ("桥接口返回 " + res.status));
+      });
+    }).then(function(){
+      var mt = file.type.indexOf("image/") === 0 ? "photo" :
+        file.type.indexOf("video/") === 0 ? "video" :
+        file.type.indexOf("audio/") === 0 ? "audio" : "document";
+      var msgs = ensureLocalMessages(d);
+      msgs.push({ id: null, dir: "out", text: caption, time: Date.now(), senderName: "我",
+        mediaType: mt, hasMedia: false, mediaName: file.name, mediaSize: file.size, local: true,
+        translation: null, showTranslation: false, translating: false, translationError: null });
+      d.last_message = caption || ("[" + file.name + "]");
+      d.last_date = Date.now() / 1000;
+      composer.value = "";
+      autoGrowComposer();
+      clearPreview();
+      setSendStatus("附件已发送：" + file.name, "ok");
+      renderDialogs();
+      renderChat({ scrollToBottom: true });
+    }).catch(function(err){
+      setSendStatus("附件发送失败：" + err.message, "error");
+    }).then(function(){
+      state.sending = false;
+      $("sendBtn").disabled = false;
+      $("attachBtn").disabled = false;
+      composer.focus();
+    });
+  });
   $("previewBtn").addEventListener("click", function(){
     var text = composer.value;
     if (!currentDialog()){ setSendStatus("先在左侧选中一个会话，再生成译文预览。", "error"); return; }

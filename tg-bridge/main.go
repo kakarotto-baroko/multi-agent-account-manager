@@ -12,6 +12,8 @@
 //	POST /accounts {name,proxy,api_id?,api_hash?} 新建账号，返回 id；零账号新装带 api 对建 config，缺了回 need_api
 //	GET  /accounts/{id}/me|dialogs|updates(SSE)
 //	GET  /accounts/{id}/history?peer_id=&limit=50&offset_id=0
+//	GET  /accounts/{id}/media?peer_id=&msg_id=  下载消息媒体（缓存 accounts/<id>/media/）
+//	POST /accounts/{id}/send-file multipart: peer_id, caption, file（图片/文件，限 50MB）
 //	GET  /accounts/{id}/folders                 TG 真实分组（DialogFilter）
 //	POST /accounts/{id}/send {peer_id|username,text}
 //	POST /accounts/{id}/login/start {phone}     发验证码
@@ -455,9 +457,19 @@ func (a *account) waitReady(timeout time.Duration) (context.Context, error) {
 func (a *account) onUpdate(ctx context.Context, u tg.UpdatesClass) error {
 	emit := func(msg *tg.Message) {
 		peerID, kind := peerIDOf(msg.PeerID)
+		mediaType := ""
+		hasMedia := false
+		mediaName := ""
+		var mediaSize int64
+		if media, ok := msg.GetMedia(); ok {
+			mediaType = mediaTypeOf(media)
+			hasMedia, mediaName, mediaSize = mediaMetaOf(media)
+		}
 		a.hub.publish(map[string]any{
 			"type": "new_message", "account": a.id, "id": msg.ID, "peer_id": peerID, "kind": kind,
 			"text": msg.Message, "date": msg.Date, "out": msg.Out,
+			"media_type": mediaType, "has_media": hasMedia,
+			"media_name": mediaName, "media_size": mediaSize,
 		})
 	}
 	var updates []tg.UpdateClass
@@ -1174,6 +1186,8 @@ func main() {
 	mux.HandleFunc("GET /accounts/{id}/peer-avatar", s.handlePeerAvatar)
 	mux.HandleFunc("POST /accounts/{id}/send", s.handleSend)
 	mux.HandleFunc("POST /accounts/{id}/send-photo", s.handleSendPhoto)
+	mux.HandleFunc("GET /accounts/{id}/media", s.handleMedia)
+	mux.HandleFunc("POST /accounts/{id}/send-file", s.handleSendFile)
 	mux.HandleFunc("POST /accounts/{id}/upload-photo", s.handleUploadPhoto)
 	mux.HandleFunc("GET /accounts/{id}/updates", s.handleUpdates)
 	mux.HandleFunc("POST /accounts/{id}/login/start", s.handleLoginStart)
