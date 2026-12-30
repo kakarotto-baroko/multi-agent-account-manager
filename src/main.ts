@@ -4139,6 +4139,7 @@ function computeDesktopOverlayShouldHide(): boolean {
   return (
     modal.kind !== "none" ||
     hasActiveExtensionModal() ||
+    desktopTab === "social" ||
     Boolean(findDesktopExtensionTab(desktopTab)?.hidesNativeWebview) ||
     !isDesktopSplitLeftVisible()
   );
@@ -22179,7 +22180,7 @@ function render(): void {
         ${renderGlobalNoticeStrip("desktop")}
         ${renderSponsorBannerStrip("desktop")}
         <div class="wx-workspace-body">
-          ${desktopTab === "social" ? `<section class="wx-social-stage" style="flex:1 1 0%;min-width:0;display:flex;"><iframe id="wx-social-frame" src="./social.html" title="${tHtml("社交")}" style="flex:1 1 auto;width:100%;height:100%;border:0;background:#fff;"></iframe></section>` : `
+          ${desktopTab === "social" ? `<section class="wx-social-stage" style="flex:1 1 0%;min-width:0;min-height:0;display:flex;"><iframe id="wx-social-frame" src="./social.html" title="${tHtml("社交")}" style="flex:1 1 auto;width:100%;height:100%;border:0;background:#fff;"></iframe></section>` : `
           ${splitLeftVisible ? renderDesktopLeftRail(snapshot) : ""}
           ${
             splitLeftVisible
